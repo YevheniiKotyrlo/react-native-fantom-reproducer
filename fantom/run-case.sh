@@ -219,6 +219,20 @@ case "$case_name" in
     fi
     verdict 2 "HasViewManagerConfig-itest.js failed another way"
     ;;
+  test-each)
+    # A test.each table of two rows and a describe.each of two objects, in a Fantom test.
+    cp /reproducer/fantom/TestEach-itest.js private/react-native-fantom/src/__tests__/
+    export CXXFLAGS=-Wno-error=deprecated-literal-operator
+    build || verdict 2 "the tester did not build"
+    run_fantom private/react-native-fantom/src/__tests__/TestEach-itest.js
+    [ "$fantom_status" -eq 0 ] && verdict 0 "test.each and describe.each declare a test for each row, and every one passes"
+    if grep -q 'Test suite failed to run' <<<"$fantom_output" &&
+      grep -q 'TypeError: undefined is not a function' <<<"$fantom_output" &&
+      grep -qE '> +[0-9]+ \| test\.each\(\[' <<<"$fantom_output"; then
+      verdict 1 "test.each is undefined in Fantom's runtime, so the suite fails at it before any test runs"
+    fi
+    verdict 2 "TestEach-itest.js failed another way"
+    ;;
   infinite-viewport)
     # A View rendered in a root of the default viewport, then in a root created with viewportHeight: Infinity, then in
     # one created with viewportWidth: Infinity, each test in a file of its own, since an abort fails every test of its
