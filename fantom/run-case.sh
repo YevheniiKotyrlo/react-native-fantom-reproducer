@@ -325,6 +325,27 @@ case "$case_name" in
     fi
     verdict 2 "RenderedTextChildren-itest.js failed another way"
     ;;
+  translate-three-values)
+    # A View rendered with transform [{translate: [10, 20, 0]}], then with 'rotate(90deg) translate3d(10px, 20px, 0px)',
+    # each beside the same transform whose translate has two values, and the View's transform read from the rendered
+    # output.
+    view_tests=packages/react-native/Libraries/Components/View/__tests__
+    cp /reproducer/fantom/TranslateThreeValues-itest.js "$view_tests/"
+    export CXXFLAGS=-Wno-error=deprecated-literal-operator
+    build || verdict 2 "the tester did not build"
+    run_fantom "$view_tests/TranslateThreeValues-itest.js"
+    [ "$fantom_status" -eq 0 ] &&
+      verdict 0 "a translate of three values whose z is 0 renders the transform a translate of two values renders, and a string's translate3d() keeps the rotation before it"
+    alone_failed='✕ moves the View as the same translate of two values does'
+    beside_failed="✕ keeps a string transform's translate3d() and the rotation before it"
+    alone_dropped='Expected \[\{"translate": \[[^]]*\]\}\] but received undefined\.'
+    beside_dropped='Expected \[\{"rotateZ": "[^"]*"\}, \{"translate": \[[^]]*\]\}\] but received undefined\.'
+    if grep -qF "$alone_failed" <<<"$fantom_output" && grep -qF "$beside_failed" <<<"$fantom_output" &&
+      grep -qE "$alone_dropped" <<<"$fantom_output" && grep -qE "$beside_dropped" <<<"$fantom_output"; then
+      verdict 1 "translate: [10, 20, 0] and 'rotate(90deg) translate3d(10px, 20px, 0px)' each leave the View with no transform, where translate: [10, 20] and 'rotate(90deg) translate(10px, 20px)' render one"
+    fi
+    verdict 2 "TranslateThreeValues-itest.js failed another way"
+    ;;
   concurrent-testers-null-runtime)
     # The stock Debug tester runs View-itest.js once through yarn fantom, which leaves the test's bundle in .out, then
     # 16 testers at a time on that bundle, as yarn fantom starts them; then the same with the inspector off.
