@@ -286,13 +286,14 @@ case "$case_name" in
       }' "$report") || verdict 2 "the JSON report holds no test result"
     echo "$titles"
     grep -qx 'status: "passed"' <<<"$titles" || verdict 2 "FunctionTitle-itest.js failed"
-    if grep -qx 'title: "add"' <<<"$titles" && grep -qx 'ancestorTitles: \["add"\]' <<<"$titles" &&
-      grep -qx 'fullName: "add add"' <<<"$titles"; then
+    # Fantom puts a describe block of its own, named after the file, before the test file's.
+    if grep -qx 'title: "add"' <<<"$titles" && grep -qE '^ancestorTitles: \[(.*,)?"add"\]$' <<<"$titles" &&
+      grep -qE '^fullName: "(.* )?add add"$' <<<"$titles"; then
       verdict 0 "a function's name is the title of the test and of its describe block, as in Jest"
     fi
-    if grep -qx 'title: (no such key)' <<<"$titles" && grep -qx 'ancestorTitles: \[null\]' <<<"$titles" &&
+    if grep -qx 'title: (no such key)' <<<"$titles" && grep -qE '^ancestorTitles: \[(.*,)?null\]$' <<<"$titles" &&
       grep -qE '^fullName: "function add\(.*function add\(' <<<"$titles"; then
-      verdict 1 "the test's result has no title, its ancestorTitles are [null], and its fullName is the function's text twice"
+      verdict 1 "the test's result has no title, the describe block's title in its ancestorTitles is null, and its fullName is the function's text twice"
     fi
     verdict 2 "FunctionTitle-itest.js reported its titles another way"
     ;;
