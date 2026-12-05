@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Clones React Native at <ref>, builds Fantom's tester as its CI does, and runs one case inside the image the
 # Dockerfile beside this script defines. Usage: run-case.sh <case> <ref>
+# runs outside Git Bash: in the Linux container reproduce.sh starts
 set -euo pipefail
 case_name="$1"
 ref="$2"
@@ -36,10 +37,11 @@ build() {
   fi
 }
 
-# Runs one Fantom test, printing its output into fantom_output and its exit status into fantom_status.
+# Runs one Fantom test with the arguments given, printing its output into fantom_output and its exit status into
+# fantom_status.
 run_fantom() {
   fantom_status=0
-  fantom_output=$(yarn fantom "$1" 2>&1) || fantom_status=$?
+  fantom_output=$(yarn fantom "$@" 2>&1) || fantom_status=$?
   echo "$fantom_output"
   echo "yarn fantom exited with status $fantom_status"
 }
@@ -232,6 +234,125 @@ case "$case_name" in
       verdict 1 "test.each is undefined in Fantom's runtime, so the suite fails at it before any test runs"
     fi
     verdict 2 "TestEach-itest.js failed another way"
+    ;;
+  haste-collisions)
+    # One stock Fantom test once the tester is built, with each jest-haste-map collision it prints; then the same test
+    # with Fantom's Jest config ignoring the module paths the root config ignores and the tester's build tree.
+    export CXXFLAGS=-Wno-error=deprecated-literal-operator
+    build || verdict 2 "the tester did not build"
+    view_test=packages/react-native/Libraries/Components/View/__tests__/View-itest.js
+    collision='jest-haste-map: Haste module naming collision'
+    run_fantom "$view_test"
+    stock_status=$fantom_status
+    stock_collisions=$(grep -c "$collision" <<<"$fantom_output" || true)
+    stock_files=$(grep -oE '<rootDir>/[^ ]+/package\.json' <<<"$fantom_output" || true)
+    echo "== Haste module naming collisions: $stock_collisions, between these files:"
+    echo "$stock_files"
+    fantom_config=private/react-native-fantom/config/jest.config.js
+    ignored="  modulePathIgnorePatterns: [...baseConfig.modulePathIgnorePatterns, '<rootDir>/private/react-native-fantom/build/'],"
+    sed -i "s#^  testPathIgnorePatterns: baseConfig.testPathIgnorePatterns,\$#&\n$ignored#" "$fantom_config"
+    grep -qF "$ignored" "$fantom_config" || verdict 2 "Fantom's Jest config changed, so its modulePathIgnorePatterns could not be set"
+    echo "== $view_test again, with this line added to $fantom_config:"
+    echo "$ignored"
+    run_fantom "$view_test"
+    ignored_collisions=$(grep -c "$collision" <<<"$fantom_output" || true)
+    [ "$stock_status" -eq 0 ] || verdict 2 "View-itest.js failed"
+    [ "$stock_collisions" -eq 0 ] && verdict 0 "yarn fantom prints no Haste module naming collision once the tester is built"
+    outside=$(grep -vE '^<rootDir>/(private/react-native-fantom/build|packages/react-native/sdks/hermes)/' <<<"$stock_files" || true)
+    if [ -n "$stock_files" ] && [ -z "$outside" ]; then
+      ignored_result="with the tester's build tree and the root config's module paths ignored: $ignored_collisions"
+      [ "$fantom_status" -eq 0 ] || ignored_result="$ignored_result, though View-itest.js then failed"
+      verdict 1 "Haste module naming collisions yarn fantom prints, each between package.json files in the tester's build tree or Hermes's checkout, which Fantom's Jest config does not ignore: $stock_collisions; $ignored_result"
+    fi
+    verdict 2 "yarn fantom printed a Haste module naming collision outside the tester's build tree and Hermes's checkout"
+    ;;
+  function-title)
+    # describe(add, ...) holding it(add, ...), the title of each a function, as Jest's types allow; the test's title,
+    # ancestorTitles and fullName read from the JSON report Jest writes with --json.
+    fantom_tests=private/react-native-fantom/src/__tests__
+    cp /reproducer/fantom/FunctionTitle-itest.js "$fantom_tests/"
+    export CXXFLAGS=-Wno-error=deprecated-literal-operator
+    build || verdict 2 "the tester did not build"
+    report=/tmp/FunctionTitle-report.json
+    run_fantom "$fantom_tests/FunctionTitle-itest.js" --json --outputFile="$report"
+    [ -f "$report" ] || verdict 2 "yarn fantom wrote no JSON report"
+    echo "== the test's result in $report"
+    # shellcheck disable=SC2016 # the single quotes hold JavaScript, which the shell is not to expand.
+    titles=$(node -e '
+      const report = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+      const result = report.testResults[0].assertionResults[0];
+      for (const key of ["title", "ancestorTitles", "fullName", "status"]) {
+        console.log(`${key}: ${key in result ? JSON.stringify(result[key]) : "(no such key)"}`);
+      }' "$report") || verdict 2 "the JSON report holds no test result"
+    echo "$titles"
+    grep -qx 'status: "passed"' <<<"$titles" || verdict 2 "FunctionTitle-itest.js failed"
+    if grep -qx 'title: "add"' <<<"$titles" && grep -qx 'ancestorTitles: \["add"\]' <<<"$titles" &&
+      grep -qx 'fullName: "add add"' <<<"$titles"; then
+      verdict 0 "a function's name is the title of the test and of its describe block, as in Jest"
+    fi
+    if grep -qx 'title: (no such key)' <<<"$titles" && grep -qx 'ancestorTitles: \[null\]' <<<"$titles" &&
+      grep -qE '^fullName: "function add\(.*function add\(' <<<"$titles"; then
+      verdict 1 "the test's result has no title, its ancestorTitles are [null], and its fullName is the function's text twice"
+    fi
+    verdict 2 "FunctionTitle-itest.js reported its titles another way"
+    ;;
+  snapshot-keys)
+    # Two tests with the same title, each matching a snapshot of its own value: run once to write the snapshots, then
+    # again to check them.
+    fantom_tests=private/react-native-fantom/src/__tests__
+    cp /reproducer/fantom/SnapshotKeys-itest.js "$fantom_tests/"
+    export CXXFLAGS=-Wno-error=deprecated-literal-operator
+    build || verdict 2 "the tester did not build"
+    snapshot_file="$fantom_tests/__snapshots__/SnapshotKeys-itest.js.snap"
+    echo "== the first run, which writes the snapshots"
+    run_fantom "$fantom_tests/SnapshotKeys-itest.js" --ci=false
+    [ -f "$snapshot_file" ] || verdict 2 "the first run wrote no $snapshot_file"
+    echo "== $snapshot_file"
+    cat "$snapshot_file"
+    # shellcheck disable=SC2016 # the backticks are the snapshot's own, not a command substitution.
+    keys=$(grep -oE '^exports\[`[^`]+`\]' "$snapshot_file" || true)
+    echo "== the second run"
+    run_fantom "$fantom_tests/SnapshotKeys-itest.js" --ci=false
+    if [ "$keys" = $'exports[`same 1`]\nexports[`same 2`]' ] && [ "$fantom_status" -eq 0 ]; then
+      verdict 0 "the two tests' snapshots are written as same 1 and same 2, and the second run passes"
+    fi
+    # shellcheck disable=SC2016 # the backticks are the snapshot's own, not a command substitution.
+    if [ "$keys" = 'exports[`same 1`]' ] && grep -qF 'Expected to match snapshot.' <<<"$fantom_output" &&
+      grep -qF 'Tests:       1 failed, 1 passed, 2 total' <<<"$fantom_output"; then
+      verdict 1 "both tests' snapshots are keyed same 1, so the file holds one of them and the second run fails the other test"
+    fi
+    verdict 2 "SnapshotKeys-itest.js failed another way"
+    ;;
+  inline-snapshot-shared)
+    # One toMatchInlineSnapshot() in a helper that two tests call with different values: run once to write it, again to
+    # check it, then with -u.
+    fantom_tests=private/react-native-fantom/src/__tests__
+    test_file="$fantom_tests/InlineSnapshotShared-itest.js"
+    cp /reproducer/fantom/InlineSnapshotShared-itest.js "$fantom_tests/"
+    export CXXFLAGS=-Wno-error=deprecated-literal-operator
+    build || verdict 2 "the tester did not build"
+    echo "== the first run"
+    run_fantom "$test_file" --ci=false
+    first_status=$fantom_status
+    first_call=$(grep -F 'toMatchInlineSnapshot(' "$test_file" || true)
+    echo "== the call after the first run:$first_call"
+    echo "== the second run"
+    run_fantom "$test_file" --ci=false
+    second_output=$fantom_output
+    echo "== the third run, with -u"
+    run_fantom "$test_file" --ci=false -u
+    third_call=$(grep -F 'toMatchInlineSnapshot(' "$test_file" || true)
+    echo "== the call after the third run:$third_call"
+    if [ "$first_status" -ne 0 ] && grep -qE '^ +expect\(value\)\.toMatchInlineSnapshot\(\);$' <<<"$first_call"; then
+      verdict 0 "the first run fails and leaves the call unwritten, as Jest does for one inline snapshot reached with two values"
+    fi
+    # shellcheck disable=SC2016 # the backticks are the snapshot's own, not a command substitution.
+    if [ "$first_status" -eq 0 ] && grep -qE 'toMatchInlineSnapshot\(`[^`]*b[^`]*`\)' <<<"$first_call" &&
+      grep -qF 'Expected to match inline snapshot.' <<<"$second_output" &&
+      grep -qF 'Tests:       1 failed, 1 passed, 2 total' <<<"$second_output"; then
+      verdict 1 "the first run passes and writes test b's value into the call, so the second run fails test a; -u then writes:$third_call"
+    fi
+    verdict 2 "InlineSnapshotShared-itest.js failed another way"
     ;;
   infinite-viewport)
     # A View rendered in a root of the default viewport, then in a root created with viewportHeight: Infinity, then in
